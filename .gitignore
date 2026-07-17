@@ -1,0 +1,18 @@
+# Build outputs
+build/
+bin/
+obj/
+dist/
+
+# Local IDE/project metadata
+.idea/
+.vscode/
+
+# Local runtime state
+.selected_controller
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
