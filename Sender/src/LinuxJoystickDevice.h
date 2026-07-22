@@ -6,11 +6,17 @@
 
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 class LinuxJoystickDevice {
 public:
+    class Disconnected : public std::runtime_error {
+    public:
+        explicit Disconnected(const std::string& message);
+    };
+
     struct EventResult {
         std::string description;
     };
@@ -30,6 +36,9 @@ public:
     std::optional<EventResult> readEvent(Controller& controller);
 
 private:
+    void closeDevice();
+
+    static bool isDisconnectError(int error);
     static std::string buttonCodeName(std::uint16_t code, std::size_t fallbackIndex);
     static float normalizeAxisValue(std::int16_t value);
     static std::string eventTypeName(std::uint8_t type);

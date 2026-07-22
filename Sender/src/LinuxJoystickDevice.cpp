@@ -11,6 +11,10 @@
 #include <stdexcept>
 #include <utility>
 
+LinuxJoystickDevice::Disconnected::Disconnected(const std::string& message)
+    : std::runtime_error(message) {
+}
+
 LinuxJoystickDevice::LinuxJoystickDevice(std::string path)
     : path_(std::move(path)),
       fd_(-1),
@@ -49,8 +53,13 @@ LinuxJoystickDevice::LinuxJoystickDevice(std::string path)
 }
 
 LinuxJoystickDevice::~LinuxJoystickDevice() {
+    closeDevice();
+}
+
+void LinuxJoystickDevice::closeDevice() {
     if (fd_ >= 0) {
         close(fd_);
+        fd_ = -1;
     }
 }
 
@@ -83,7 +92,18 @@ std::optional<LinuxJoystickDevice::EventResult> LinuxJoystickDevice::readEvent(C
             return std::nullopt;
         }
 
+        const int error = errno;
+        if (isDisconnectError(error)) {
+            closeDevice();
+            throw Disconnected("Controller disconnected from " + path_ + ": " + std::strerror(error));
+        }
+
         throw std::runtime_error("Unable to read " + path_ + ": " + std::strerror(errno));
+    }
+
+    if (bytesRead == 0) {
+        closeDevice();
+        throw Disconnected("Controller disconnected from " + path_);
     }
 
     if (bytesRead != sizeof(event)) {
@@ -117,6 +137,10 @@ std::optional<LinuxJoystickDevice::EventResult> LinuxJoystickDevice::readEvent(C
     }
 
     return std::nullopt;
+}
+
+bool LinuxJoystickDevice::isDisconnectError(int error) {
+    return error == ENODEV || error == ENXIO || error == EIO;
 }
 
 std::string LinuxJoystickDevice::buttonCodeName(std::uint16_t code, std::size_t fallbackIndex) {

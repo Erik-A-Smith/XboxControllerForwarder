@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -134,8 +135,6 @@ Options readOptions(int argc, char** argv) {
 int main(int argc, char** argv) {
     try {
         const Options options = readOptions(argc, argv);
-        LinuxJoystickDevice device(options.devicePath);
-        Controller controller = device.createController();
         ControllerAsciiRenderer renderer;
         XboxControllerMapper mapper(options.axisMap);
         UdpSender sender(options.host, options.port);
@@ -144,7 +143,11 @@ int main(int argc, char** argv) {
         auto nextSendAt = std::chrono::steady_clock::now();
 
         std::string lastEvent = "Waiting for controller updates. Press Ctrl+C to stop.";
-        if (!options.silent) {
+        auto renderStatus = [&](const LinuxJoystickDevice& device, const Controller& controller) {
+            if (options.silent) {
+                return;
+            }
+
             std::cout << "\033[2J\033[H";
             std::cout << "Device path: " << device.path()
                       << " | buttons: " << static_cast<int>(device.buttonCount())
@@ -153,25 +156,69 @@ int main(int argc, char** argv) {
                       << " @ " << options.hz << " Hz"
                       << " | axis layout: " << options.axisLayout << "\n";
             std::cout << renderer.render(controller, lastEvent) << std::flush;
-        }
+        };
 
+        auto renderWaitingForDevice = [&](const std::string& message) {
+            if (options.silent) {
+                return;
+            }
+
+            std::cout << "\033[2J\033[H";
+            std::cout << "Device path: " << options.devicePath
+                      << " | UDP: " << sender.host() << ":" << sender.port()
+                      << " @ " << options.hz << " Hz"
+                      << " | axis layout: " << options.axisLayout << "\n"
+                      << message << "\n";
+        };
+
+        std::unique_ptr<LinuxJoystickDevice> device;
+        std::unique_ptr<Controller> controller;
+        bool reconnected = false;
+
+        auto connectDevice = [&]() {
+            while (true) {
+                try {
+                    device = std::make_unique<LinuxJoystickDevice>(options.devicePath);
+                    controller = std::make_unique<Controller>(device->createController());
+                    lastEvent = reconnected
+                        ? "Controller reconnected. Waiting for controller updates."
+                        : "Waiting for controller updates. Press Ctrl+C to stop.";
+                    renderStatus(*device, *controller);
+                    nextSendAt = std::chrono::steady_clock::now();
+                    reconnected = true;
+                    return;
+                } catch (const std::exception& exception) {
+                    renderWaitingForDevice("Waiting for controller at " + options.devicePath + ": " + exception.what());
+                    std::this_thread::sleep_for(std::chrono::seconds(1));
+                }
+            }
+        };
+
+        connectDevice();
         while (true) {
-            const auto event = device.readEvent(controller);
+            std::optional<LinuxJoystickDevice::EventResult> event;
+            try {
+                event = device->readEvent(*controller);
+            } catch (const LinuxJoystickDevice::Disconnected& exception) {
+                controller->reset();
+                const Protocol::XboxStatePacket packet = mapper.createPacket(*controller, sequence++);
+                sender.send(packet);
+                lastEvent = std::string(exception.what()) + ". Waiting for controller to wake up.";
+                renderStatus(*device, *controller);
+                device.reset();
+                controller.reset();
+                connectDevice();
+                continue;
+            }
+
             if (event.has_value() && !options.silent) {
                 lastEvent = event->description;
-                std::cout << "\033[2J\033[H";
-                std::cout << "Device path: " << device.path()
-                          << " | buttons: " << static_cast<int>(device.buttonCount())
-                          << " | axes: " << static_cast<int>(device.axisCount())
-                          << " | UDP: " << sender.host() << ":" << sender.port()
-                          << " @ " << options.hz << " Hz"
-                          << " | axis layout: " << options.axisLayout << "\n";
-                std::cout << renderer.render(controller, lastEvent) << std::flush;
+                renderStatus(*device, *controller);
             }
 
             const auto now = std::chrono::steady_clock::now();
             if (now >= nextSendAt) {
-                const Protocol::XboxStatePacket packet = mapper.createPacket(controller, sequence++);
+                const Protocol::XboxStatePacket packet = mapper.createPacket(*controller, sequence++);
                 sender.send(packet);
                 nextSendAt = now + sendInterval;
             }
