@@ -1,3 +1,4 @@
+#include "AxisConfig.h"
 #include "ControllerAsciiRenderer.h"
 #include "LinuxJoystickDevice.h"
 #include "UdpSender.h"
@@ -21,7 +22,9 @@ struct Options {
     std::uint16_t port = 26760;
     int hz = 125;
     XboxControllerMapper::AxisMap axisMap = XboxControllerMapper::defaultAxisMap();
-    std::string axisLayout = "default";
+    AxisIdentityMap axisIdentityMap = AxisIdentityMap::xboxDefault();
+    bool useAxisIdentities = true;
+    std::string axisLayout = "auto (Linux axis identities)";
     bool silent = false;
 };
 
@@ -104,6 +107,7 @@ Options readOptions(int argc, char** argv) {
             options.hz = parseHz(argv[++index]);
         } else if (argument == "--axis-layout" && index + 1 < argc) {
             options.axisLayout = argv[++index];
+            options.useAxisIdentities = false;
             if (options.axisLayout == "default") {
                 options.axisMap = XboxControllerMapper::defaultAxisMap();
             } else if (options.axisLayout == "legacy") {
@@ -114,12 +118,19 @@ Options readOptions(int argc, char** argv) {
         } else if (argument == "--axis-map" && index + 1 < argc) {
             options.axisLayout = "custom";
             options.axisMap = parseAxisMap(argv[++index]);
+            options.useAxisIdentities = false;
+        } else if (argument == "--config" && index + 1 < argc) {
+            const std::string configPath = argv[++index];
+            options.axisIdentityMap = AxisIdentityMap::loadYaml(configPath);
+            options.axisLayout = "config " + configPath;
+            options.useAxisIdentities = true;
         } else if (argument == "--silent") {
             options.silent = true;
         } else if (argument == "--help" || argument == "-h") {
             std::cout << "Usage: xbox-forwarder [--device /dev/input/js0] [--host <WINDOWS_VM_IP>] [--port 26760] [--hz 125]\n"
                       << "                      [--axis-layout default|legacy]\n"
                       << "                      [--axis-map lx,ly,rx,ry,lt,rt,dpx,dpy]\n"
+                      << "                      [--config controller.yaml]\n"
                       << "                      [--silent]\n";
             std::exit(0);
         } else {
@@ -136,7 +147,8 @@ int main(int argc, char** argv) {
     try {
         const Options options = readOptions(argc, argv);
         ControllerAsciiRenderer renderer;
-        XboxControllerMapper mapper(options.axisMap);
+        std::unique_ptr<XboxControllerMapper> mapper;
+        XboxControllerMapper::AxisMap activeAxisMap = options.axisMap;
         UdpSender sender(options.host, options.port);
         std::uint32_t sequence = 0;
         const auto sendInterval = std::chrono::microseconds(1000000 / options.hz);
@@ -155,7 +167,7 @@ int main(int argc, char** argv) {
                       << " | UDP: " << sender.host() << ":" << sender.port()
                       << " @ " << options.hz << " Hz"
                       << " | axis layout: " << options.axisLayout << "\n";
-            std::cout << renderer.render(controller, lastEvent) << std::flush;
+            std::cout << renderer.render(controller, lastEvent, activeAxisMap) << std::flush;
         };
 
         auto renderWaitingForDevice = [&](const std::string& message) {
@@ -173,6 +185,9 @@ int main(int argc, char** argv) {
 
         std::unique_ptr<LinuxJoystickDevice> device;
         std::unique_ptr<Controller> controller;
+        std::optional<std::chrono::steady_clock::time_point> guidePressedAt;
+        std::optional<std::chrono::steady_clock::time_point> guideReleaseAt;
+        std::optional<std::size_t> guideButtonIndex;
         bool reconnected = false;
 
         auto connectDevice = [&]() {
@@ -180,9 +195,15 @@ int main(int argc, char** argv) {
                 try {
                     device = std::make_unique<LinuxJoystickDevice>(options.devicePath);
                     controller = std::make_unique<Controller>(device->createController());
-                    lastEvent = reconnected
-                        ? "Controller reconnected. Waiting for controller updates."
-                        : "Waiting for controller updates. Press Ctrl+C to stop.";
+                    activeAxisMap = options.useAxisIdentities
+                        ? options.axisIdentityMap.resolve(*device)
+                        : options.axisMap;
+                    mapper = std::make_unique<XboxControllerMapper>(activeAxisMap);
+                    guidePressedAt.reset();
+                    guideReleaseAt.reset();
+                    guideButtonIndex.reset();
+                    lastEvent = (reconnected ? "Controller reconnected. " : "")
+                        + std::string("Axis map: ") + device->axisMapDescription();
                     renderStatus(*device, *controller);
                     nextSendAt = std::chrono::steady_clock::now();
                     reconnected = true;
@@ -201,14 +222,37 @@ int main(int argc, char** argv) {
                 event = device->readEvent(*controller);
             } catch (const LinuxJoystickDevice::Disconnected& exception) {
                 controller->reset();
-                const Protocol::XboxStatePacket packet = mapper.createPacket(*controller, sequence++);
+                const Protocol::XboxStatePacket packet = mapper->createPacket(*controller, sequence++);
                 sender.send(packet);
                 lastEvent = std::string(exception.what()) + ". Waiting for controller to wake up.";
                 renderStatus(*device, *controller);
                 device.reset();
                 controller.reset();
+                mapper.reset();
                 connectDevice();
                 continue;
+            }
+
+            const auto eventTime = std::chrono::steady_clock::now();
+            if (event.has_value() && event->buttonIndex.has_value() && event->buttonPressed.has_value()) {
+                const std::size_t buttonIndex = *event->buttonIndex;
+                if (buttonIndex < controller->buttonCount() && controller->button(buttonIndex).name() == "Guide") {
+                    if (*event->buttonPressed) {
+                        guidePressedAt = eventTime;
+                        guideReleaseAt.reset();
+                        guideButtonIndex = buttonIndex;
+                    } else if (guidePressedAt.has_value() &&
+                               eventTime - *guidePressedAt < std::chrono::milliseconds(20)) {
+                        // Some Xbox Bluetooth firmware reports Guide as an instantaneous
+                        // down/up pulse. Keep it pressed long enough for UDP and consumers
+                        // to observe it, without changing normal held-button behavior.
+                        controller->setButton(buttonIndex, true);
+                        guideReleaseAt = eventTime + std::chrono::milliseconds(100);
+                    } else {
+                        guidePressedAt.reset();
+                        guideReleaseAt.reset();
+                    }
+                }
             }
 
             if (event.has_value() && !options.silent) {
@@ -217,8 +261,19 @@ int main(int argc, char** argv) {
             }
 
             const auto now = std::chrono::steady_clock::now();
+            if (guideReleaseAt.has_value() && now >= *guideReleaseAt) {
+                if (guideButtonIndex.has_value() && *guideButtonIndex < controller->buttonCount()) {
+                    controller->setButton(*guideButtonIndex, false);
+                }
+                guidePressedAt.reset();
+                guideReleaseAt.reset();
+                if (!options.silent) {
+                    lastEvent = "Guide pulse released after 100 ms latch";
+                    renderStatus(*device, *controller);
+                }
+            }
             if (now >= nextSendAt) {
-                const Protocol::XboxStatePacket packet = mapper.createPacket(*controller, sequence++);
+                const Protocol::XboxStatePacket packet = mapper->createPacket(*controller, sequence++);
                 sender.send(packet);
                 nextSendAt = now + sendInterval;
             }

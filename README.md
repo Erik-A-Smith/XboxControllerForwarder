@@ -161,35 +161,43 @@ Useful sender flags:
 --host <ip-or-hostname>
 --port 26760
 --hz 125
+--config controller.yaml
 --axis-layout default
 --axis-layout legacy
 --axis-map lx,ly,rx,ry,lt,rt,dpx,dpy
 --silent
 ```
 
-Current default axis map:
+The launcher automatically loads `Sender/controller.yaml`. It maps semantic controls
+to stable Linux input identities rather than fragile `/dev/input/js*` positions:
 
-```text
-left stick X  = axis 0
-left stick Y  = axis 1
-right stick X = axis 2
-right stick Y = axis 3
-left trigger  = axis 5
-right trigger = axis 4
-D-pad X       = axis 6
-D-pad Y       = axis 7
+```yaml
+axes:
+  left_stick_x: ABS_X
+  left_stick_y: ABS_Y
+  right_stick_x: ABS_RX
+  right_stick_y: ABS_RY
+  left_trigger: ABS_Z
+  right_trigger: ABS_RZ
+  dpad_x: ABS_HAT0X
+  dpad_y: ABS_HAT0Y
 ```
 
-Equivalent explicit map:
+You can edit that file to rearrange controls, or select another config explicitly:
 
 ```bash
-./XboxForwarder.sh --host <WINDOWS_VM_IP> --axis-map 0,1,2,3,5,4,6,7
+./XboxForwarder.sh --host <WINDOWS_VM_IP> --config my-controller.yaml
 ```
 
-Older fallback layout:
+At connection time the sender asks the Linux joystick API which numeric position
+each identity occupies. It resolves the mapping again after reconnecting, so a
+changed enumeration does not cross sticks and triggers.
+
+The older fixed numeric layouts remain available as compatibility overrides:
 
 ```bash
 ./XboxForwarder.sh --host <WINDOWS_VM_IP> --axis-layout legacy
+./XboxForwarder.sh --host <WINDOWS_VM_IP> --axis-map 0,1,3,4,2,5,6,7
 ```
 
 ## Receiver Commands
@@ -270,16 +278,14 @@ ls /dev/input/js*
 
 Controls are mapped incorrectly:
 
-- Try the legacy layout:
+- Check the sender's `Last: Axis map:` line to see the identities Linux reported.
+- Edit `Sender/controller.yaml` so each semantic control points to the intended
+  `ABS_*` identity, then restart the sender.
+- For a device that does not expose useful Linux identities, use the fixed numeric
+  compatibility map:
 
   ```bash
-  ./XboxForwarder.sh --host <WINDOWS_VM_IP> --axis-layout legacy
-  ```
-
-- Or pass an explicit axis map:
-
-  ```bash
-  ./XboxForwarder.sh --host <WINDOWS_VM_IP> --axis-map 0,1,2,3,5,4,6,7
+  ./XboxForwarder.sh --host <WINDOWS_VM_IP> --axis-map 0,1,3,4,2,5,6,7
   ```
 
 ## Project Layout

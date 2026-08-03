@@ -19,6 +19,8 @@ public:
 
     struct EventResult {
         std::string description;
+        std::optional<std::size_t> buttonIndex;
+        std::optional<bool> buttonPressed;
     };
 
     explicit LinuxJoystickDevice(std::string path);
@@ -31,6 +33,11 @@ public:
     const std::string& name() const;
     std::uint8_t axisCount() const;
     std::uint8_t buttonCount() const;
+    std::size_t axisIndex(std::uint8_t axisCode) const;
+    std::string axisMapDescription() const;
+
+    static std::uint8_t axisCodeFromName(const std::string& name);
+    static std::string axisCodeName(std::uint8_t code);
 
     Controller createController() const;
     std::optional<EventResult> readEvent(Controller& controller);
@@ -48,5 +55,6 @@ private:
     std::string name_;
     std::uint8_t axisCount_;
     std::uint8_t buttonCount_;
+    std::vector<std::uint8_t> axisCodes_;
     std::vector<std::string> buttonLabels_;
 };

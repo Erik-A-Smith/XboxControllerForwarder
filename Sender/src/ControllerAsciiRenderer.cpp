@@ -22,7 +22,10 @@ std::string border() {
 
 }
 
-std::string ControllerAsciiRenderer::render(const Controller& controller, const std::string& lastEvent) const {
+std::string ControllerAsciiRenderer::render(
+    const Controller& controller,
+    const std::string& lastEvent,
+    const XboxControllerMapper::AxisMap& axisMap) const {
     std::ostringstream output;
 
     output << border();
@@ -32,9 +35,15 @@ std::string ControllerAsciiRenderer::render(const Controller& controller, const 
     output << paddedLine("Last:   " + trimToWidth(lastEvent, 56));
     output << border();
 
-    for (std::size_t index = 0; index < controller.joystickCount(); ++index) {
-        output << joystickPanel(controller, index);
-    }
+    output << paddedLine("Mapped Controls (raw Linux axis in brackets)");
+    output << axisLine(controller, "Left Stick X", axisMap.leftStickX);
+    output << axisLine(controller, "Left Stick Y", axisMap.leftStickY);
+    output << axisLine(controller, "Right Stick X", axisMap.rightStickX);
+    output << axisLine(controller, "Right Stick Y", axisMap.rightStickY);
+    output << axisLine(controller, "Left Trigger", axisMap.leftTrigger);
+    output << axisLine(controller, "Right Trigger", axisMap.rightTrigger);
+    output << axisLine(controller, "D-pad X", axisMap.dpadX);
+    output << axisLine(controller, "D-pad Y", axisMap.dpadY);
 
     output << border();
     std::vector<std::size_t> faceButtons;
@@ -62,7 +71,7 @@ std::string ControllerAsciiRenderer::render(const Controller& controller, const 
 
     output << buttonGroup(controller, "Face Buttons", faceButtons);
     output << buttonGroup(controller, "Shoulders / Trigger Buttons", shoulders);
-    output << buttonGroup(controller, "Menu", menu);
+    output << buttonGroup(controller, "Menu Buttons", menu);
     output << buttonGroup(controller, "Stick Clicks", stickClicks);
     output << buttonGroup(controller, "Other Buttons", otherButtons);
     output << border();
@@ -91,22 +100,16 @@ std::string ControllerAsciiRenderer::buttonGroup(
     std::ostringstream output;
     output << paddedLine(title);
 
-    std::string line;
     for (const std::size_t index : buttonIndexes) {
         if (index >= controller.buttonCount()) {
             continue;
         }
-
-        const std::string entry = buttonWithLabel(controller, index) + "   ";
-        if (line.size() + entry.size() > InnerWidth) {
-            output << paddedLine(line);
-            line.clear();
-        }
-
-        line += entry;
+        output << paddedLine("  " + buttonWithLabel(controller, index));
     }
 
-    output << paddedLine(line.empty() ? "(none reported)" : line);
+    if (buttonIndexes.empty()) {
+        output << paddedLine("  (none reported)");
+    }
     return output.str();
 }
 
@@ -114,23 +117,17 @@ bool ControllerAsciiRenderer::nameInGroup(const std::string& name, const std::ve
     return std::find(names.begin(), names.end(), name) != names.end();
 }
 
-std::string ControllerAsciiRenderer::joystickPanel(const Controller& controller, std::size_t index) {
-    const auto& joystick = controller.joystick(index);
+std::string ControllerAsciiRenderer::axisLine(
+    const Controller& controller,
+    const std::string& label,
+    std::size_t axisIndex) {
     std::ostringstream output;
-
-    output << paddedLine("Stick " + std::to_string(index));
-
-    std::ostringstream xLine;
-    xLine << "X " << std::setw(7) << joystick.xAsInt16()
-          << " " << axisBar(joystick.x(), 48);
-    output << paddedLine(xLine.str());
-
-    std::ostringstream yLine;
-    yLine << "Y " << std::setw(7) << joystick.yAsInt16()
-          << " " << axisBar(joystick.y(), 48);
-    output << paddedLine(yLine.str());
-
-    return output.str();
+    const float value = axisIndex < controller.axisCount() ? controller.axis(axisIndex) : 0.0f;
+    output << std::left << std::setw(15) << label
+           << " [" << std::right << std::setw(2) << axisIndex << "] "
+           << std::fixed << std::setprecision(3) << std::setw(6) << value
+           << " " << axisBar(value, 31);
+    return paddedLine(output.str());
 }
 
 std::string ControllerAsciiRenderer::axisBar(float value, int width) {

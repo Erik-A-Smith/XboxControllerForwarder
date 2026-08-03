@@ -8,7 +8,9 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <sstream>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 LinuxJoystickDevice::Disconnected::Disconnected(const std::string& message)
@@ -21,6 +23,7 @@ LinuxJoystickDevice::LinuxJoystickDevice(std::string path)
       name_("Unknown Controller"),
       axisCount_(0),
       buttonCount_(0),
+      axisCodes_(),
       buttonLabels_() {
     fd_ = open(path_.c_str(), O_RDONLY | O_NONBLOCK);
     if (fd_ < 0) {
@@ -34,6 +37,12 @@ LinuxJoystickDevice::LinuxJoystickDevice(std::string path)
 
     ioctl(fd_, JSIOCGAXES, &axisCount_);
     ioctl(fd_, JSIOCGBUTTONS, &buttonCount_);
+
+    std::array<std::uint8_t, ABS_CNT> axisMap = {};
+    if (ioctl(fd_, JSIOCGAXMAP, axisMap.data()) < 0) {
+        throw std::runtime_error("Unable to read axis map for " + path_ + ": " + std::strerror(errno));
+    }
+    axisCodes_.assign(axisMap.begin(), axisMap.begin() + axisCount_);
 
     std::array<std::uint16_t, KEY_MAX - BTN_MISC + 1> buttonMap = {};
     if (ioctl(fd_, JSIOCGBTNMAP, buttonMap.data()) >= 0) {
@@ -79,6 +88,62 @@ std::uint8_t LinuxJoystickDevice::buttonCount() const {
     return buttonCount_;
 }
 
+std::size_t LinuxJoystickDevice::axisIndex(std::uint8_t axisCode) const {
+    for (std::size_t index = 0; index < axisCodes_.size(); ++index) {
+        if (axisCodes_[index] == axisCode) {
+            return index;
+        }
+    }
+
+    throw std::invalid_argument(
+        "Controller does not expose " + axisCodeName(axisCode) +
+        ". Available axes: " + axisMapDescription());
+}
+
+std::string LinuxJoystickDevice::axisMapDescription() const {
+    std::ostringstream output;
+    for (std::size_t index = 0; index < axisCodes_.size(); ++index) {
+        if (index > 0) {
+            output << ", ";
+        }
+        output << index << "=" << axisCodeName(axisCodes_[index]);
+    }
+    return output.str();
+}
+
+std::uint8_t LinuxJoystickDevice::axisCodeFromName(const std::string& name) {
+    static const std::unordered_map<std::string, std::uint8_t> codes = {
+        {"ABS_X", ABS_X}, {"ABS_Y", ABS_Y}, {"ABS_Z", ABS_Z},
+        {"ABS_RX", ABS_RX}, {"ABS_RY", ABS_RY}, {"ABS_RZ", ABS_RZ},
+        {"ABS_THROTTLE", ABS_THROTTLE}, {"ABS_RUDDER", ABS_RUDDER},
+        {"ABS_WHEEL", ABS_WHEEL}, {"ABS_GAS", ABS_GAS}, {"ABS_BRAKE", ABS_BRAKE},
+        {"ABS_HAT0X", ABS_HAT0X}, {"ABS_HAT0Y", ABS_HAT0Y},
+        {"ABS_HAT1X", ABS_HAT1X}, {"ABS_HAT1Y", ABS_HAT1Y},
+        {"ABS_HAT2X", ABS_HAT2X}, {"ABS_HAT2Y", ABS_HAT2Y},
+        {"ABS_HAT3X", ABS_HAT3X}, {"ABS_HAT3Y", ABS_HAT3Y}
+    };
+    const auto found = codes.find(name);
+    if (found == codes.end()) {
+        throw std::invalid_argument("Unknown Linux axis name: " + name);
+    }
+    return found->second;
+}
+
+std::string LinuxJoystickDevice::axisCodeName(std::uint8_t code) {
+    static const std::unordered_map<std::uint8_t, std::string> names = {
+        {ABS_X, "ABS_X"}, {ABS_Y, "ABS_Y"}, {ABS_Z, "ABS_Z"},
+        {ABS_RX, "ABS_RX"}, {ABS_RY, "ABS_RY"}, {ABS_RZ, "ABS_RZ"},
+        {ABS_THROTTLE, "ABS_THROTTLE"}, {ABS_RUDDER, "ABS_RUDDER"},
+        {ABS_WHEEL, "ABS_WHEEL"}, {ABS_GAS, "ABS_GAS"}, {ABS_BRAKE, "ABS_BRAKE"},
+        {ABS_HAT0X, "ABS_HAT0X"}, {ABS_HAT0Y, "ABS_HAT0Y"},
+        {ABS_HAT1X, "ABS_HAT1X"}, {ABS_HAT1Y, "ABS_HAT1Y"},
+        {ABS_HAT2X, "ABS_HAT2X"}, {ABS_HAT2Y, "ABS_HAT2Y"},
+        {ABS_HAT3X, "ABS_HAT3X"}, {ABS_HAT3Y, "ABS_HAT3Y"}
+    };
+    const auto found = names.find(code);
+    return found == names.end() ? "ABS_" + std::to_string(code) : found->second;
+}
+
 Controller LinuxJoystickDevice::createController() const {
     return Controller(name_, buttonLabels_, axisCount_);
 }
@@ -122,7 +187,7 @@ std::optional<LinuxJoystickDevice::EventResult> LinuxJoystickDevice::readEvent(C
         description += eventTypeName(eventType)
             + " " + std::to_string(event.number)
             + "=" + (event.value != 0 ? "down" : "up");
-        return EventResult{description};
+        return EventResult{description, event.number, event.value != 0};
     }
 
     if (eventType == JS_EVENT_AXIS) {
@@ -133,7 +198,7 @@ std::optional<LinuxJoystickDevice::EventResult> LinuxJoystickDevice::readEvent(C
         description += eventTypeName(eventType)
             + " " + std::to_string(event.number)
             + "=" + std::to_string(event.value);
-        return EventResult{description};
+        return EventResult{description, std::nullopt, std::nullopt};
     }
 
     return std::nullopt;

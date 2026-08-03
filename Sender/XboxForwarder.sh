@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELECTED_CONTROLLER_FILE="$SCRIPT_DIR/.selected_controller"
 
 has_device_arg=false
+has_config_arg=false
 force_select=false
 forwarded_args=()
 
@@ -17,11 +18,19 @@ for arg in "$@"; do
         --select)
             force_select=true
             ;;
+        --config)
+            has_config_arg=true
+            forwarded_args+=("$arg")
+            ;;
         *)
             forwarded_args+=("$arg")
             ;;
     esac
 done
+
+if [[ "$has_config_arg" == false && -r "$SCRIPT_DIR/controller.yaml" ]]; then
+    forwarded_args=(--config "$SCRIPT_DIR/controller.yaml" "${forwarded_args[@]}")
+fi
 
 select_controller() {
     local devices=()

@@ -1,0 +1,10 @@
+# Semantic Xbox controls mapped to stable Linux input axis identities.
+axes:
+  left_stick_x: ABS_X
+  left_stick_y: ABS_Y
+  right_stick_x: ABS_RX
+  right_stick_y: ABS_RY
+  left_trigger: ABS_Z
+  right_trigger: ABS_RZ
+  dpad_x: ABS_HAT0X
+  dpad_y: ABS_HAT0Y
